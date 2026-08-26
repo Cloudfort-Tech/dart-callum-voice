@@ -1,6 +1,6 @@
 name: callum_voice
 description: Real-time voice chat SDK for Flutter apps
-version: 1.0.0
+version: 0.0.1
 homepage: https://cloudfort.ir
 
 environment:
