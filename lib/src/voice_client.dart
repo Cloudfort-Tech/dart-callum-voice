@@ -335,8 +335,6 @@ class VoiceClient {
 
     final sampleCount = audioLen ~/ 2;
     final samples = <int>[];
-    
-    final byteData = ByteData.sublistView(Uint8List.fromList(data));
     for (int i = 0; i < sampleCount; i++) {
       final offset = audioOffset + (i * 2);
       if (offset + 1 < data.length) {
