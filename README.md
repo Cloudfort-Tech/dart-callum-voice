@@ -111,7 +111,7 @@ ws(s)://{server}/ws?room=__lobby__&peer={peerId}&api_key={apiKey}
 ```yaml
 dependencies:
   callum_voice:
-    path: ./path/to/callum_voice  # Local path or git URL
+    path: https://github.com/Cloudfort-Tech/dart-callum-voice  # Local path or git URL
 ```
 
 ### 2. Get Packages
