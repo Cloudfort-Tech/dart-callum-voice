@@ -1,8 +1,8 @@
 #import "CallumVoicePlugin.h"
-#if __has_include(<callum_voice/callum_voice-Swift.h>)
-#import <callum_voice/callum_voice-Swift.h>
+#if __has_include(<cloudfort_callum/cloudfort_callum-Swift.h>)
+#import <cloudfort_callum/cloudfort_callum-Swift.h>
 #else
-#import "callum_voice-Swift.h"
+#import "cloudfort_callum-Swift.h"
 #endif
 
 @implementation CallumVoicePlugin

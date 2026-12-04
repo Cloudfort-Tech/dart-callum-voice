@@ -51,4 +51,20 @@ abstract class VoiceEventListener {
 
   /// Connection state changed
   void onStateChanged(VoiceClientState newState) {}
+
+  /// v2: the data plane could not honour what was requested — UDP never
+  /// came up, the room codec is unavailable to this build, or a platform
+  /// effect was requested but not provided. The reason is the raw truth, and
+  /// it clears once the plane recovers.
+  void onTransportDegraded(String reason) {}
+
+  /// v2: a measured round-trip time in microseconds, produced by the SDK's
+  /// periodic ping/pong probe — never a printed constant.
+  void onLatencyMeasured(int latencyMicros) {}
+
+  /// v2: the room pinned its wire codec ("opus" or "pcm16").
+  void onCodecChanged(String codec) {}
+
+  /// v2: a remote peer published a new position in the spatial field.
+  void onPeerMoved(String peerId, double x, double y, double z) {}
 }

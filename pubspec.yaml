@@ -1,16 +1,26 @@
-name: callum_voice
-description: Real-time voice chat SDK for Flutter apps
+name: cloudfort_callum
+description: Real-time voice chat SDK for Flutter apps - protocol v2 with UDP, Opus + in-band FEC, spatial audio and measured latency.
 version: 0.0.1
 homepage: https://cloudfort.ir
 
 environment:
-  sdk: '>=2.17.0 <4.0.0'
-  flutter: '>=3.0.0'
+  # Matches the verified constraint of the flutter_opus native carrier
+  # (GitHub master, checked 2026-12-04; pub.dev metadata was not reachable
+  # from the build network, see CHANGELOG note).
+  sdk: '>=3.6.1 <4.0.0'
+  flutter: '>=3.27.0'
 
 dependencies:
   flutter:
     sdk: flutter
   web_socket_channel: ^2.4.0
+  # flutter_opus is the native carrier: its Android jniLibs ship libopus.so
+  # for all four ABIs and its iOS/macOS pod force-loads libopus.a, which the
+  # SDK binds to directly through dart:ffi (see lib/src/codec/opus_backend_ffi.dart).
+  # Its Dart surface does not expose in-band FEC or packet-loss requests, so no
+  # flutter_opus Dart code is imported.
+  flutter_opus: ^1.0.3
+  ffi: ^2.1.3
 
 dev_dependencies:
   flutter_test:
