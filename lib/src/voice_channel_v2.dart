@@ -91,6 +91,20 @@ class VoiceChannelV2 {
   bool _refreshRequested = false;
   bool _bindingUdp = false;
 
+  /// The transport mode this session was joined under. Captured at
+  /// [setRoom]/[announce] so a mid-session `config.transportMode` flip
+  /// applies on the next join rather than tearing the live plane down
+  /// underneath the audio path.
+  CallumTransportMode _sessionMode = CallumTransportMode.auto;
+  bool _udpRequiredReported = false;
+
+  /// Test seam: replaces socket creation/resolution so the transport-mode
+  /// gate is assertable without a relay. Production leaves these null and the
+  /// conditional-export defaults (native `dart:io`, web stub) apply — no
+  /// `dart:io` type is named here, so the web compile stays safe.
+  UdpSocketFactory? udpSocketFactoryOverride;
+  UdpHostResolver? udpHostResolverOverride;
+
   /// The relay records a WebSocket peer's latency **only** from
   /// `{"type":"stats","rtt_us":N}` (`main.go`: `peer.rttMicros.Store`) — a
   /// pong alone never tells the server the measured round trip. Every
@@ -139,6 +153,8 @@ class VoiceChannelV2 {
 
   void setRoom(String roomId) {
     _room = roomId;
+    _sessionMode = config.transportMode;
+    _udpRequiredReported = false;
   }
 
   /// Pin the negotiated codec. The room's first joiner decides it, so a late
@@ -243,6 +259,7 @@ class VoiceChannelV2 {
   /// Declares v2 intent so the relay pins the room codec and issues a UDP
   /// token, even for a server that accepts the join without them.
   void announce() {
+    _sessionMode = config.transportMode;
     control.sendText(jsonEncode(<String, Object?>{
       'type': 'hello',
       'proto': 2,
@@ -256,12 +273,28 @@ class VoiceChannelV2 {
 
   Future<void> _bindUdp() async {
     if (!config.useProtocolV2 || !config.enableUdp) return;
+    // `webSocket` forbids the plane even when the relay issues a token;
+    // `auto` and `udp` bind on a token. Nothing else about the session
+    // changes — the v2 wire framing stays byte-identical on the carrier.
+    if (_sessionMode == CallumTransportMode.webSocket) return;
     final String? token = _udpToken;
-    final String? host = _udpHost;
-    if (token == null || token.isEmpty || host == null || host.isEmpty || _udpPort == 0) {
+    final String? advertisedHost = _udpHost;
+    if (token == null || token.isEmpty) {
       return;
     }
     if (_room.isEmpty || config.peerId.isEmpty) return;
+
+    // The hosted control plane is served behind a domain/reverse proxy while
+    // UDP only answers on a raw public IP (`194.62.43.188:1111` vs the
+    // advertised `callem.cloudfort.ir`): an HTTP reverse proxy cannot carry
+    // UDP, so the endpoint can be pinned independently of what the relay
+    // advertises. Empty override = advertised value.
+    final String host = config.udpHostOverride.isNotEmpty
+        ? config.udpHostOverride
+        : (advertisedHost ?? '');
+    final int port =
+        config.udpPortOverride != 0 ? config.udpPortOverride : _udpPort;
+    if (host.isEmpty || port == 0) return;
 
     // A renewed token (the relay pushes one before the old one expires) only has to be
     // stored: tearing down a socket that already authenticated would drop audio for a
@@ -270,16 +303,18 @@ class VoiceChannelV2 {
     _bindingUdp = true;
 
     try {
-      await _bindUdpChannel(token, host);
+      await _bindUdpChannel(token, host, port);
     } finally {
       _bindingUdp = false;
     }
   }
 
-  Future<void> _bindUdpChannel(String token, String host) async {
+  Future<void> _bindUdpChannel(String token, String host, int port) async {
     final CallumUdpChannel channel = CallumUdpChannel(
       roomId: _room,
       peerId: config.peerId,
+      socketFactory: udpSocketFactoryOverride,
+      hostResolver: udpHostResolverOverride,
       handshakeTimeout: Duration(
           seconds: config.udpHandshakeTimeoutSeconds < 1
               ? 5
@@ -296,7 +331,7 @@ class VoiceChannelV2 {
     try {
       result = await channel.start(
         host: host,
-        port: _udpPort,
+        port: port,
         token: token,
         codec: codecName,
         frameMs: config.opusFrameMilliseconds,
@@ -310,16 +345,23 @@ class VoiceChannelV2 {
     if (result != null) {
       udp = channel;
       _active = true;
+      _udpRequiredReported = false;
       _tokenExpiresAtSec = result.tokenExpiresAt;
       _refreshRequested = false;
       if (result.codec.isNotEmpty) configureRoom(result.codec);
     } else {
       await channel.close();
-      // UDP never latched (filtered port, dead token, silent relay). The
-      // control channel still carries v2-framed audio; that is a real
-      // shortfall against what was asked for, so the app hears it once here
-      // instead of through a silent fallback.
-      listener.onDegraded('udp data plane unavailable; audio rides the WebSocket carrier with v2 framing');
+      if (_sessionMode == CallumTransportMode.udp) {
+        // Required means required: name the failure and the consequence,
+        // rather than letting the app believe audio still flows.
+        listener.onDegraded('udp transport required: handshake to $host:$port failed; audio is not falling back to the WebSocket carrier');
+      } else {
+        // UDP never latched (filtered port, dead token, silent relay). The
+        // control channel still carries v2-framed audio; that is a real
+        // shortfall against what was asked for, so the app hears it once here
+        // instead of through a silent fallback.
+        listener.onDegraded('udp data plane unavailable; audio rides the WebSocket carrier with v2 framing');
+      }
     }
   }
 
@@ -493,8 +535,19 @@ class VoiceChannelV2 {
     final Uint8List framed =
         CallumProtocol.encodeAudio(_room, config.peerId, seq, frame);
     final CallumUdpChannel? channel = udp;
-    if (channel != null && channel.isOpen) {
+    if (channel != null && channel.isOpen && _sessionMode != CallumTransportMode.webSocket) {
       channel.send(framed);
+      return;
+    }
+    if (_sessionMode == CallumTransportMode.udp) {
+      // Required means required: dropping the frame and saying so once beats
+      // quietly moving audio onto the control socket. Returning through
+      // sendCaptured's true path also keeps the legacy v1 PCM fallback from
+      // engaging on the WebSocket.
+      if (!_udpRequiredReported) {
+        _udpRequiredReported = true;
+        listener.onDegraded('udp transport required: audio frame dropped instead of riding the WebSocket carrier');
+      }
       return;
     }
     control.sendBinary(framed);

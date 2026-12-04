@@ -38,15 +38,63 @@ class CallumClient extends VoiceClient {
     String? peerId,
     bool useTls = true,
     VoiceConfig? base,
-  }) : super(_resolveConfig(apiKey, server, peerId, useTls, base));
+    CallumTransportMode transportMode = CallumTransportMode.auto,
+    String udpHostOverride = '',
+    int udpPortOverride = 0,
+  }) : super(_resolveConfig(apiKey, server, peerId, useTls, base,
+            transportMode, udpHostOverride, udpPortOverride));
+
+  /// "Different object construction" for the UDP plane: audio requires the
+  /// authenticated UDP data plane and never rides the WebSocket; a UDP
+  /// failure is reported loudly instead of silently degrading.
+  CallumClient.overUdp(
+    String apiKey, {
+    String server = defaultRelayHost,
+    String? peerId,
+    bool useTls = true,
+    VoiceConfig? base,
+    String udpHostOverride = '',
+    int udpPortOverride = 0,
+  }) : this(
+          apiKey,
+          server: server,
+          peerId: peerId,
+          useTls: useTls,
+          base: base,
+          transportMode: CallumTransportMode.udp,
+          udpHostOverride: udpHostOverride,
+          udpPortOverride: udpPortOverride,
+        );
+
+  /// The TCP-only counterpart: never opens a UDP socket even when the relay
+  /// issues a `udp_token`; audio rides the WebSocket with byte-identical v2
+  /// framing.
+  CallumClient.overWebSocket(
+    String apiKey, {
+    String server = defaultRelayHost,
+    String? peerId,
+    bool useTls = true,
+    VoiceConfig? base,
+  }) : this(
+          apiKey,
+          server: server,
+          peerId: peerId,
+          useTls: useTls,
+          base: base,
+          transportMode: CallumTransportMode.webSocket,
+        );
 
   static VoiceConfig _resolveConfig(
-      String apiKey, String server, String? peerId, bool useTls, VoiceConfig? base) {
+      String apiKey, String server, String? peerId, bool useTls, VoiceConfig? base,
+      CallumTransportMode transportMode, String udpHostOverride, int udpPortOverride) {
     final VoiceConfig config = base ?? VoiceConfig();
     config.apiKey = apiKey;
     config.server = server;
     config.peerId = (peerId != null && peerId.isNotEmpty) ? peerId : generatePeerId();
     config.useTls = useTls;
+    config.transportMode = transportMode;
+    config.udpHostOverride = udpHostOverride;
+    config.udpPortOverride = udpPortOverride;
     return config;
   }
 

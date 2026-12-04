@@ -1,3 +1,21 @@
+## 0.1.0
+
+- **Transport switch**: `CallumTransportMode` (`auto` / `webSocket` / `udp`) decides which
+  carrier protocol-v2 audio uses, with `udpHostOverride` / `udpPortOverride` for deployments
+  whose advertised control host cannot receive datagrams (the relay answers UDP on the raw
+  public address while WebSocket runs behind the domain). Same three values and the same
+  meaning as in the .NET/Unity/Java/Swift/Unreal/React Native/web SDKs; the wire framing is
+  untouched, so a UDP peer and a WebSocket peer still interoperate in one room.
+  Set it by `CallumClient(apiKey, transportMode: …)`, by the named constructors
+  `CallumClient.overUdp()` / `CallumClient.overWebSocket()`, or at runtime with
+  `setTransportMode()` / `setUdpEndpointOverride()` — applied on the next join, never tearing
+  down a live session. In `udp` mode audio is not carried over the WebSocket: a session that
+  cannot establish UDP says so instead of quietly becoming a TCP call.
+- `test/transport_mode_test.dart` pins all four behaviours (websocket never binds even when a
+  token is issued, udp refuses WS carriage, auto still binds, the override beats the advertised
+  endpoint). Web compiles unchanged: no `dart:io` is named in the shared path, so the browser
+  build still degrades honestly rather than pretending to have UDP.
+
 ## 0.0.1
 
 Renamed publication under the name the Cloudfort docs advertise: `cloudfort_callum`

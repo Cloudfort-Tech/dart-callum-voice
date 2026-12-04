@@ -102,6 +102,31 @@ class VoiceClient {
   /// True when voice travels over UDP rather than the control connection.
   bool get isUsingUdp => _channel?.hasUdp ?? false;
 
+  /// The transport mode the next join will run under.
+  CallumTransportMode get transportMode => config.transportMode;
+
+  /// Flip the UDP-vs-WebSocket data plane at runtime (the "one variable"
+  /// switch). Applies on the next join; a live session is left intact — its
+  /// bound plane keeps carrying audio until leave/disconnect. [auto] binds on
+  /// a relay `udp_token`, [webSocket] never opens a UDP socket, [udp]
+  /// requires the plane and reports a failed establishment loudly instead of
+  /// degrading silently. On web (no raw sockets in browsers) `udp` degrades
+  /// honestly through the same loud path, and `auto`/`webSocket` keep the
+  /// documented `degraded` behaviour unchanged.
+  void setTransportMode(CallumTransportMode mode) {
+    config.transportMode = mode;
+  }
+
+  /// Pin the UDP endpoint independently of the advertised one (''/0 = use the
+  /// advertised value). The hosted control plane is behind a domain/reverse
+  /// proxy (`callem.cloudfort.ir`) while UDP only answers on the raw public
+  /// IP (`194.62.43.188:1111`); an HTTP reverse proxy cannot carry UDP, so
+  /// the two must be settable apart. Applies to the next bind.
+  void setUdpEndpointOverride({String host = '', int port = 0}) {
+    config.udpHostOverride = host;
+    config.udpPortOverride = port;
+  }
+
   /// `"opus"` once the room codec is negotiated, otherwise `"pcm16"`.
   String get audioCodec => _channel?.codecName ?? 'pcm16';
 

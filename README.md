@@ -144,6 +144,51 @@ Sequence gaps are filled FEC-first: the first missing frame is recovered by deco
 ### UDP session
 The relay issues `{type:"udp_token", token, host, port, room_codec, expires_in}` over the control channel. The client handshakes on UDP (token inside the JSON payload), keeps the session alive with a ping every 10 s (relay idle timeout 30 s), requests `{"type":"udp_token_refresh"}` before expiry, and closes with `bye`. If UDP never latches, **audio keeps flowing as v2-framed binary on the WebSocket** and the app receives one honest `degraded` event.
 
+### Transport selection (UDP ⇄ WebSocket)
+
+`CallumTransportMode` is the canonical, cross-SDK switch for the audio data
+plane (same name and semantics in the Swift, .NET/Unity, Java/Unreal and web
+SDKs). Three equivalent ways to flip it:
+
+```dart
+// 1. One variable on the config.
+final config = VoiceConfig(server: 'callem.cloudfort.ir', apiKey: key, peerId: id)
+  ..transportMode = CallumTransportMode.udp;
+
+// 2. Different object construction.
+final auto = CallumClient(key);                              // auto — today's behaviour
+final overUdp = CallumClient.overUdp(key,
+    udpHostOverride: '194.62.43.188', udpPortOverride: 1111); // UDP required
+final overWs = CallumClient.overWebSocket(key);              // never opens a UDP socket
+
+// 3. A checkbox at runtime (applies on the next join; a live session survives).
+client.setTransportMode(CallumTransportMode.webSocket);
+client.setUdpEndpointOverride(host: '194.62.43.188', port: 1111);
+```
+
+| Mode | On a relay `udp_token` | Audio carrier if UDP cannot come up |
+| --- | --- | --- |
+| `auto` (default) | bind UDP; silently keep WebSocket on failure | WebSocket, byte-identical v2 framing |
+| `webSocket` | never opens a UDP socket | WebSocket, byte-identical v2 framing |
+| `udp` | bind UDP, **required** | no audio over WebSocket; a `degraded` event names the failure loudly |
+
+`enableUdp` remains the coarse legacy off-switch: `false` disables UDP in
+every mode; when `true`, `transportMode` is the authority.
+
+**Why the endpoint overrides exist (measured):** the hosted control plane is
+served behind a domain/reverse proxy (`callem.cloudfort.ir`) while UDP only
+answers on the raw public IP (`194.62.43.188:1111`) — an HTTP reverse proxy
+cannot carry UDP — so `udpHostOverride` (`''` = advertised host) and
+`udpPortOverride` (`0` = advertised port) pin the UDP endpoint independently
+of the advertised one.
+
+**Web:** browsers cannot open raw UDP, so the conditional-export seam keeps
+`dart:io` out of the JS build. With `auto` the package keeps degrading exactly
+as documented (a `degraded` event, audio on the WS carrier); with `udp` the
+required plane cannot come up and the same switch reports that **loudly**
+instead of pretending — no new `dart:io` surface is introduced anywhere in the
+transport selection code.
+
 ---
 
 ## Installation
@@ -213,7 +258,10 @@ client.enableSpeaker(); // Android/iOS: real AudioTrack / AVAudioPlayerNode out
 WSS, protocol v2, generated peer id — and `joinRoom` connects if needed, then
 resolves when the relay has pinned the room codec (or after a timeout on a
 server that negotiates nothing, so the await never hangs). Pass `server:`,
-`peerId:`, `useTls:` or a full `base: VoiceConfig(...)` to override.
+`peerId:`, `useTls:` or a full `base: VoiceConfig(...)` to override; the data
+plane is selectable at construction with `transportMode:` or directly via
+`CallumClient.overUdp(...)` / `CallumClient.overWebSocket(...)`
+(see [Transport selection](#transport-selection-udp--websocket)).
 
 The equivalent with the explicit configuration API (identical wire behaviour):
 
@@ -561,6 +609,9 @@ VoiceConfig({
   // ── protocol v2 ──
   bool useProtocolV2 = true,
   bool enableUdp = true,
+  CallumTransportMode transportMode = CallumTransportMode.auto,
+  String udpHostOverride = '',
+  int udpPortOverride = 0,
   bool useOpus = true,
   int opusFrameMilliseconds = 20,
   int opusBitrate = 24000,
@@ -592,7 +643,10 @@ VoiceConfig({
 | `noiseSuppression` | `bool` | `true` | Request platform noise suppression |
 | `autoGainControl` | `bool` | `true` | Request platform automatic gain control |
 | `useProtocolV2` | `bool` | `true` | Speak v2: binary framing, spatial, UDP preference. False = legacy v1 PCM only. |
-| `enableUdp` | `bool` | `true` | Prefer the authenticated UDP data plane over the control socket. |
+| `enableUdp` | `bool` | `true` | Legacy coarse switch: false disables UDP in every `transportMode`; when true, `transportMode` decides. |
+| `transportMode` | `CallumTransportMode` | `auto` | The UDP ⇄ WebSocket data-plane switch: `auto` binds on a relay `udp_token` (today's behaviour), `webSocket` never opens a UDP socket, `udp` requires the plane — audio is not carried over WebSocket and a failed establishment raises a loud `degraded` event. Applies on the next join. |
+| `udpHostOverride` | `String` | `''` | Pin the UDP endpoint host (`''` = relay-advertised). Needed because the control plane is reverse-proxied while UDP answers on a raw IP (`194.62.43.188:1111`). |
+| `udpPortOverride` | `int` | `0` | Pin the UDP endpoint port (`0` = relay-advertised). |
 | `useOpus` | `bool` | `true` | Transmit Opus when the room pins it; false keeps PCM inside v2 framing. |
 | `opusFrameMilliseconds` | `int` | `20` | One of 2/3/5/10/20/40/60 — any other value is rejected by libopus. |
 | `opusBitrate` | `int` | `24000` | Target bits/s. Measured 2026-12-04: 20 ms @ 24 kbps + FEC ≈ 49–86 B per speech frame. |

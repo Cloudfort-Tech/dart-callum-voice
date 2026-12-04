@@ -1,5 +1,21 @@
 // Copyright Cloudfort. All Rights Reserved.
 
+/// Which data-plane transport the SDK is allowed (or required) to use for
+/// audio. The control connection is always WebSocket; this decides whether
+/// the authenticated UDP plane carries the v2 audio frames.
+///
+/// * [auto] — bind UDP when the relay issues a `udp_token`, otherwise keep
+///   the WebSocket data plane (today's default behaviour, byte-identical v2
+///   framing on either carrier).
+/// * [webSocket] — never open a UDP socket, even when a token is issued.
+/// * [udp] — the UDP plane is **required**: audio frames are not carried over
+///   the WebSocket, and failing to establish UDP is reported loudly through
+///   the `degraded` event instead of silently falling back.
+///
+/// Canonical name shared with the Swift, .NET/Unity, Java/Unreal and
+/// React-Native/web SDKs (`CallumTransportMode`).
+enum CallumTransportMode { auto, webSocket, udp }
+
 /// Configuration for connecting to the voice chat service.
 ///
 /// Mirrors `ir.cloudfort.callum.voice.VoiceConfig` (Java) and
@@ -45,7 +61,24 @@ class VoiceConfig {
   bool useProtocolV2;
 
   /// Prefer the authenticated UDP data plane over the control socket.
+  /// Coarse legacy switch: false disables UDP in every [transportMode]; when
+  /// true, [transportMode] is the authority on whether the plane is optional,
+  /// forbidden or required.
   bool enableUdp;
+
+  /// The first-class TCP-vs-UDP switch (default [CallumTransportMode.auto],
+  /// which is the historic behaviour). Applies on the next join; flipping it
+  /// mid-session never tears down a live session by itself.
+  CallumTransportMode transportMode;
+
+  /// Pin the UDP endpoint host ('' = use the host the relay advertises).
+  /// Needed because the hosted control plane sits behind a domain/reverse
+  /// proxy (`callem.cloudfort.ir`) while UDP only answers on the raw public
+  /// IP (`194.62.43.188:1111`) — an HTTP reverse proxy cannot carry UDP.
+  String udpHostOverride;
+
+  /// Pin the UDP endpoint port (0 = use the port the relay advertises).
+  int udpPortOverride;
 
   /// Transmit Opus when the room pins it; false keeps PCM inside v2 framing.
   bool useOpus;
@@ -108,6 +141,9 @@ class VoiceConfig {
     this.autoGainControl = true,
     this.useProtocolV2 = true,
     this.enableUdp = true,
+    this.transportMode = CallumTransportMode.auto,
+    this.udpHostOverride = '',
+    this.udpPortOverride = 0,
     this.useOpus = true,
     this.opusFrameMilliseconds = 20,
     this.opusBitrate = 24000,
