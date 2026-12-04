@@ -2,6 +2,7 @@ name: cloudfort_callum
 description: Real-time voice chat SDK for Flutter apps - protocol v2 with UDP, Opus + in-band FEC, spatial audio and measured latency.
 version: 0.1.0
 homepage: https://cloudfort.ir
+repository: https://github.com/Cloudfort-Tech/dart-callum-voice
 
 environment:
   # Matches the verified constraint of the flutter_opus native carrier
