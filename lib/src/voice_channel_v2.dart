@@ -162,6 +162,10 @@ class VoiceChannelV2 {
     _room = roomId;
     _sessionMode = config.transportMode;
     _udpRequiredReported = false;
+    // The relay pushes its credential at connect, before a room exists, and only
+    // re-pushes it at the half-life. The room is the one handshake input that
+    // arrives after the token, so a bind that waited for it never happens.
+    unawaited(_bindUdp());
   }
 
   /// Pin the negotiated codec. The room's first joiner decides it, so a late
@@ -238,10 +242,16 @@ class VoiceChannelV2 {
     if (type == 'hello_ack' || type == 'join_ack') {
       final Object? codec = msg['codec'];
       if (codec is String && codec.isNotEmpty) configureRoom(codec);
+      // An ack that answers a room this client already left must not repopulate the
+      // roster, so the room it echoes is checked when it carries one (`hello_ack`
+      // has no room field; `join_ack` does).
       final Object? peers = msg['peers'];
-      if (peers is List) {
+      final Object? echoedRoom = msg['room'];
+      if (peers is List && _room.isNotEmpty &&
+          (echoedRoom is! String || echoedRoom == _room)) {
         listener.onPeersListed(peers.map((Object? e) => '$e').toList(growable: false));
       }
+      unawaited(_bindUdp());
       return true;
     }
 

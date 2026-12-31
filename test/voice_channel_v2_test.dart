@@ -208,8 +208,22 @@ void main() {
   });
 
   test('hello_ack lists current peers', () {
+    // A client sets its room before it sends join/hello, so the ack that answers
+    // them is answered for a room this client is in.
+    channel.setRoom('room-42');
     channel.onControlText('{"type":"hello_ack","codec":"pcm16","peers":["unity-B","web-C"]}');
     expect(listener.peerList, ['unity-B', 'web-C']);
+  });
+
+  test('an ack for a room already left cannot repopulate the roster', () {
+    channel.setRoom('room-42');
+    channel.onControlText(
+        '{"type":"join_ack","codec":"pcm16","room":"other","peers":["web-D"]}');
+    expect(listener.peerList, isEmpty);
+
+    channel.onControlText(
+        '{"type":"join_ack","codec":"pcm16","room":"room-42","peers":["web-E"]}');
+    expect(listener.peerList, ['web-E']);
   });
 }
 

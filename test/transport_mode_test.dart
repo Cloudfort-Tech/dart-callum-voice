@@ -303,6 +303,26 @@ void main() {
         reason: 'auto must not degrade a successful bind');
   });
 
+  test('a token issued before the room still brings the plane up on join',
+      () async {
+    // The relay pushes its credential at connect, before any room is chosen, and
+    // only re-pushes it at the half-life. A client that binds on the token alone
+    // therefore stays on the WebSocket plane for the whole call it actually joined.
+    config = makeConfig(CallumTransportMode.auto);
+    wireChannel();
+
+    pushToken('127.0.0.1', 4711);
+    await pumpEventQueue();
+    expect(socketCalls, 0,
+        reason: 'the room travels in the UDP handshake, so none can be opened yet');
+    expect(channel.hasUdp, isFalse);
+
+    channel.setRoom('room-42');
+    await pumpEventQueue();
+    expect(channel.hasUdp, isTrue);
+    expect(channel.transportName, 'udp');
+  });
+
   test('udp endpoint override beats the advertised host and port', () async {
     // The reverse-proxy case measured on the hosted control plane: the relay
     // advertises its proxied domain, UDP only answers on the raw public IP.
