@@ -63,7 +63,7 @@ class _RawUdpSocket implements CallumUdpSocket {
       while (d != null) {
         try {
           handler(d.data, d.address.address, d.port);
-        } catch (Object e) {
+        } catch (e) {
           if (onError != null) onError(e);
         }
         d = _raw.receive();

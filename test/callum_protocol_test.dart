@@ -90,8 +90,7 @@ void main() {
 
   group('framing rules', () {
     test('legacy v1 payloads are not v2', () {
-      final v1 = Uint8List.fromList(utf8.encode('x')).length + 2;
-      final legacy = Uint8List(v1 + 2);
+      final legacy = Uint8List(6);
       legacy[0] = 1; // roomLen
       legacy[1] = 0x72; // 'r'
       legacy[2] = 1; // peerLen

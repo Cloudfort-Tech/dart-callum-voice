@@ -68,7 +68,7 @@ typedef _EncodeDart = int Function(ffi.Pointer<ffi.Void>,
 // `opus_decode(st, data, len, pcm, frame_size, decode_fec)`: `data` is a
 // plain (nullable in C) pointer, but dart:ffi imported signatures take
 // non-optional pointers — the conceal path passes `nullptr` via
-// [ffi.nullPointer], never a Dart `null`.
+// [ffi.nullptr], never a Dart `null`.
 typedef _DecodeNative = ffi.Int32 Function(ffi.Pointer<ffi.Void>,
     ffi.Pointer<ffi.Uint8>, ffi.Int32, ffi.Pointer<ffi.Int16>, ffi.Int32,
     ffi.Int32);
@@ -260,12 +260,12 @@ OpusEncoderHandle? createOpusEncoder({
   }
 
   final ffi.Pointer<ffi.Int32> error = pkgffi.malloc<ffi.Int32>(1);
-  ffi.Pointer<ffi.Void> enc = ffi.nullPointer;
+  ffi.Pointer<ffi.Void> enc = ffi.nullptr;
   try {
     // VOIP application plus the voice signal type is what enables the
     // speech-optimised mode and makes in-band FEC meaningful.
     enc = lib.encoderCreate(sampleRate, 1, 2048 /* OPUS_APPLICATION_VOIP */, error);
-    if (error.value != 0 || enc == ffi.nullPointer) return null;
+    if (error.value != 0 || enc == ffi.nullptr) return null;
 
     void set(int request, int value) {
       // A failing ctl call is not fatal; the read-backs below report the
@@ -312,7 +312,7 @@ OpusEncoderHandle? createOpusEncoder({
     return _FfiOpusEncoder(lib, enc, sampleRate * frameMilliseconds ~/ 1000,
         packet, fec, appliedLoss, appliedDtx);
   } catch (_) {
-    if (enc != ffi.nullPointer) {
+    if (enc != ffi.nullptr) {
       lib.encoderDestroy(enc);
     }
     return null;
@@ -360,7 +360,7 @@ class _FfiOpusDecoder implements OpusDecoderHandle {
     // NULL packet + one-frame ask: measured 2026-12-04, libopus returns
     // exactly `frameSamples` of PLC audio. Asking for the 5760-sample output
     // capacity instead would inject 120 ms of synthetic audio per lost frame.
-    return _decode(ffi.nullPointer, 0, frameSamples, 1);
+    return _decode(ffi.nullptr, 0, frameSamples, 1);
   }
 
   @override
@@ -392,15 +392,15 @@ OpusDecoderHandle? createOpusDecoder({
   if (!isValidOpusFrameMilliseconds(frameMilliseconds)) return null;
 
   final ffi.Pointer<ffi.Int32> error = pkgffi.malloc<ffi.Int32>(1);
-  ffi.Pointer<ffi.Void> dec = ffi.nullPointer;
+  ffi.Pointer<ffi.Void> dec = ffi.nullptr;
   try {
     dec = lib.decoderCreate(sampleRate, 1, error);
-    if (error.value != 0 || dec == ffi.nullPointer) return null;
+    if (error.value != 0 || dec == ffi.nullptr) return null;
     final ffi.Pointer<ffi.Int16> out =
         pkgffi.malloc<ffi.Int16>(kOpusMaxFrameSamples);
     return _FfiOpusDecoder(lib, dec, sampleRate * frameMilliseconds ~/ 1000, out);
   } catch (_) {
-    if (dec != ffi.nullPointer) {
+    if (dec != ffi.nullptr) {
       lib.decoderDestroy(dec);
     }
     return null;

@@ -132,6 +132,38 @@ void main() {
     expect(await future, isNull);
   });
 
+  test('a lost handshake is sent again', () async {
+    channel = CallumUdpChannel(
+      roomId: 'اتاق-42',
+      peerId: 'flutter-A',
+      socketFactory: () async => socket,
+      hostResolver: (String host) async => '203.0.113.9',
+      handshakeResend: const Duration(milliseconds: 20),
+    );
+    final Future<UdpHandshakeResult?> started = channel.start(
+        host: 'h', port: 1, token: 't', codec: 'opus', frameMs: 20, spatial: true);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(socket.sent.length, greaterThan(1));
+    socket.deliver(ackDatagram());
+    expect(await started, isNotNull);
+    final int sent = socket.sent.length;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(socket.sent.length, sent, reason: 'stops once answered');
+  });
+
+  test('a silent path is reported', () async {
+    String? reason;
+    channel.onClosed = (String r) => reason = r;
+    final Future<UdpHandshakeResult?> started = channel.start(
+        host: 'h', port: 1, token: 't', codec: 'opus', frameMs: 20, spatial: true);
+    await pump();
+    socket.deliver(ackDatagram());
+    expect(await started, isNotNull);
+    await Future<void>.delayed(const Duration(milliseconds: 260));
+    expect(reason, isNotNull);
+    expect(channel.isOpen, isFalse);
+  });
+
   test('handshake timeout returns null instead of hanging', () async {
     final short = CallumUdpChannel(
       roomId: 'room-42',

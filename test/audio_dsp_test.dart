@@ -96,8 +96,8 @@ void main() {
       final bytes = Pcm.toBytes(samples);
       expect(bytes.length, 10);
       expect(Pcm.fromBytes(bytes), samples);
-      expect(bytes[0], 0xE8); // 1000 LE: E8 03
-      expect(bytes[1], 0x03);
+      expect(bytes[2], 0xE8); // the second sample, 1000 LE: E8 03
+      expect(bytes[3], 0x03);
     });
 
     test('stereo accumulate clamps instead of wrapping', () {

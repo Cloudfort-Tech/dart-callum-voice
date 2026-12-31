@@ -10,6 +10,7 @@ import 'audio/spatial_field.dart';
 import 'callum_protocol.dart';
 import 'codec/opus_backend.dart';
 import 'codec/opus_codec.dart';
+import 'codec/opus_handles.dart';
 import 'udp/udp_data_channel.dart';
 import 'voice_config.dart';
 
@@ -89,7 +90,13 @@ class VoiceChannelV2 {
   /// unix seconds at which the relay stops accepting the current UDP token.
   int _tokenExpiresAtSec = 0;
   bool _refreshRequested = false;
-  bool _bindingUdp = false;
+
+  /// Counts data-plane attempts. A handshake that finishes after its room was
+  /// left carries an old number and is closed instead of becoming the plane.
+  int _udpEpoch = 0;
+
+  /// The epoch whose handshake is still running, or -1.
+  int _bindingEpoch = -1;
 
   /// The transport mode this session was joined under. Captured at
   /// [setRoom]/[announce] so a mid-session `config.transportMode` flip
@@ -269,6 +276,9 @@ class VoiceChannelV2 {
       'bitrate_bps': config.opusBitrate,
       'client_ts_ns': CallumProtocol.nowNs(),
     }));
+    // The token usually arrives while the client is still in the lobby, so the
+    // join is what brings the data plane up. The relay waits for the join.
+    unawaited(_bindUdp());
   }
 
   Future<void> _bindUdp() async {
@@ -299,17 +309,21 @@ class VoiceChannelV2 {
     // A renewed token (the relay pushes one before the old one expires) only has to be
     // stored: tearing down a socket that already authenticated would drop audio for a
     // round-trip that is already live, and a second bind would race the first.
-    if (udp != null || _bindingUdp) return;
-    _bindingUdp = true;
+    // A plane that died earlier in this room is replaced.
+    if (hasUdp || _bindingEpoch == _udpEpoch) return;
+    udp = null;
+    final int epoch = _udpEpoch;
+    _bindingEpoch = epoch;
 
     try {
-      await _bindUdpChannel(token, host, port);
+      await _bindUdpChannel(token, host, port, epoch);
     } finally {
-      _bindingUdp = false;
+      if (_bindingEpoch == epoch) _bindingEpoch = -1;
     }
   }
 
-  Future<void> _bindUdpChannel(String token, String host, int port) async {
+  Future<void> _bindUdpChannel(
+      String token, String host, int port, int epoch) async {
     final CallumUdpChannel channel = CallumUdpChannel(
       roomId: _room,
       peerId: config.peerId,
@@ -322,6 +336,13 @@ class VoiceChannelV2 {
     );
     channel.onPacket = _handleUdpPacket;
     channel.onClosed = (String reason) {
+      if (epoch != _udpEpoch) return; // that room was left already
+      if (identical(udp, channel)) {
+        // It was working and died (network change): ask for one fresh attempt.
+        // If that fails too, the relay's next renewed token tries again.
+        udp = null;
+        control.sendText('{"type":"udp_token_refresh"}');
+      }
       // The keepalive path died: audio falls back to the control socket (still
       // v2-framed) and the app hears why, exactly like the Java listener.
       listener.onDegraded('udp: $reason');
@@ -339,7 +360,12 @@ class VoiceChannelV2 {
       );
     } catch (e) {
       result = null;
-      listener.onDegraded('udp: $e');
+      if (epoch == _udpEpoch) listener.onDegraded('udp: $e');
+    }
+
+    if (epoch != _udpEpoch) {
+      await channel.close();
+      return;
     }
 
     if (result != null) {
@@ -628,8 +654,15 @@ class VoiceChannelV2 {
 
   /// Leaving a room stops the data plane; the channel is reusable on join.
   void deactivate() {
+    _udpEpoch++;
     unawaited(_closeUdp());
     _active = false;
+  }
+
+  /// The connection is gone; the next one brings its own token.
+  void forgetSession() {
+    _room = '';
+    _udpToken = null;
   }
 
   Future<void> _closeUdp() async {
@@ -639,6 +672,7 @@ class VoiceChannelV2 {
   }
 
   Future<void> dispose() async {
+    _udpEpoch++;
     await _closeUdp();
     encoder?.close();
     encoder = null;

@@ -31,9 +31,8 @@ class VoiceConfig {
   /// Unique identifier for this peer / user
   String peerId;
 
-  /// Use WSS (TLS) instead of WS. Null means plain WS — the Java SDK's
-  /// default for LAN/dev relays; the hosted product endpoint speaks WSS, so
-  /// `CallumClient` sets this true unless you pass a base config otherwise.
+  /// Use WSS (TLS) instead of WS. Null means WSS, except for localhost,
+  /// *.local and bare IP addresses. Set false for a plain relay behind a name.
   bool? useTls;
 
   /// Audio sample rate in Hz (default 48000)

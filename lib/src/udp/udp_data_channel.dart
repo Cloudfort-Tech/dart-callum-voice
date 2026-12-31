@@ -59,6 +59,7 @@ class CallumUdpChannel {
     UdpHostResolver? hostResolver,
     this.keepaliveInterval = const Duration(seconds: 10),
     this.handshakeTimeout = const Duration(seconds: 3),
+    this.handshakeResend = const Duration(milliseconds: 700),
   })  : _socketFactory = socketFactory ?? transport.openUdpSocket,
         _hostResolver = hostResolver ?? transport.resolveHost;
 
@@ -69,6 +70,9 @@ class CallumUdpChannel {
   final UdpHostResolver _hostResolver;
   final Duration keepaliveInterval;
   final Duration handshakeTimeout;
+
+  /// The handshake is a single datagram, so it is repeated until answered.
+  final Duration handshakeResend;
 
   /// Every fully-framed v2 packet received after the handshake completes.
   void Function(CallumPacket packet)? onPacket;
@@ -92,6 +96,7 @@ class CallumUdpChannel {
   int _bytesIn = 0;
   int _bytesOut = 0;
   int _datagramsIn = 0;
+  int _lastReceivedMicros = 0;
   int _datagramsOut = 0;
   int _errors = 0;
 
@@ -164,6 +169,7 @@ class CallumUdpChannel {
       'client_ts_ns': CallumProtocol.nowNs(),
     }));
     _write(handshake);
+    final Timer resend = Timer.periodic(handshakeResend, (_) => _write(handshake));
 
     return ack.future.timeout(handshakeTimeout, onTimeout: () {
       // Silent relay: UDP is filtered, or the token died with the control
@@ -174,12 +180,13 @@ class CallumUdpChannel {
     }).catchError((Object _) {
       _errors++;
       return null;
-    });
+    }).whenComplete(resend.cancel);
   }
 
   void _onDatagram(Uint8List datagram, Completer<UdpHandshakeResult?> ack) {
     _bytesIn += datagram.length;
     _datagramsIn++;
+    _lastReceivedMicros = _monotonic.elapsedMicroseconds;
 
     final CallumPacket? packet =
         CallumProtocol.tryDecode(datagram, 0, datagram.length);
@@ -197,7 +204,7 @@ class CallumUdpChannel {
           return;
         }
         _latched = true;
-        _keepalive = Timer.periodic(keepaliveInterval, (_) => _sendPing());
+        _keepalive = Timer.periodic(keepaliveInterval, (_) => _keepaliveTick());
         if (!ack.isCompleted) {
           ack.complete(UdpHandshakeResult(
             codec: json['codec'] as String? ?? CallumProtocol.codecPcm16,
@@ -227,6 +234,14 @@ class CallumUdpChannel {
       return;
     }
 
+    if (packet.type == CallumProtocol.typeError) {
+      // The relay no longer knows this session (it expired, or the address
+      // changed): nothing sent here is heard any more.
+      _fail(_decodeJson(packet.payload)?['error'] as String? ??
+          utf8.decode(packet.payload, allowMalformed: true));
+      return;
+    }
+
     if (packet.type == CallumProtocol.typePong) {
       _accountPong(packet.payload);
     }
@@ -236,6 +251,17 @@ class CallumUdpChannel {
   /// Send an RTT probe now; the PONG it produces updates [lastPongSendMicros]
   /// as it arrives, and the keepalive timer uses the same path.
   void sendPing() => _sendPing();
+
+  void _keepaliveTick() {
+    // Every ping is answered; two and a half intervals without any datagram
+    // means the path is gone (network change, expired NAT binding).
+    if (_monotonic.elapsedMicroseconds - _lastReceivedMicros >
+        keepaliveInterval.inMicroseconds * 5 ~/ 2) {
+      _fail('no answer from the relay');
+      return;
+    }
+    _sendPing();
+  }
 
   void _sendPing() {
     final int ts = CallumProtocol.nowNs();
