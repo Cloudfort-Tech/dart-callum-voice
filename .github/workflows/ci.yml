@@ -15,4 +15,13 @@ jobs:
           channel: stable
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
-      - run: flutter test
+      - run: flutter test --file-reporter json:test-results.json
+      - name: Name the failing tests
+        if: failure()
+        run: |
+          [ -f test-results.json ] || exit 0
+          jq -rs '
+            (map(select(.type == "testStart") | {(.test.id | tostring): .test.name}) | add) as $names
+            | .[] | select(.type == "error")
+            | "::error title=\($names[.testID | tostring])::\(.error | gsub("%"; "%25") | gsub("\r"; "") | gsub("\n"; "%0A"))"
+          ' test-results.json
