@@ -1,5 +1,6 @@
 // Copyright Cloudfort. All Rights Reserved.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -26,9 +27,6 @@ import 'package:flutter_test/flutter_test.dart';
 ///    measured reason the overrides exist: the hosted control plane is behind
 ///    a domain/reverse proxy (`callem.cloudfort.ir`) while UDP only answers
 ///    on a raw public IP (`194.62.43.188:1111`).
-///
-/// NOTE: no Dart/Flutter toolchain exists on the machine that authored these
-/// tests; they are statically reviewed, not executed here.
 class RecordingControl implements V2Control {
   final List<String> texts = <String>[];
   final List<Uint8List> binaries = <Uint8List>[];
@@ -106,6 +104,13 @@ class AckUdpSocket implements CallumUdpSocket {
           port);
     }
   }
+
+  /// The relay answers a live session with an error datagram.
+  void refuse(String reason) => _handler!(
+      CallumProtocol.encode(CallumProtocol.typeError, 'room-42', 'flutter-A',
+          Uint8List.fromList(utf8.encode('{"error":"$reason"}'))),
+      lastHost,
+      lastPort);
 
   @override
   void close() => closed = true;
@@ -224,6 +229,52 @@ void main() {
         listener.degraded.any((String r) => r.contains('udp transport required')),
         isTrue,
         reason: 'establishment failure in udp mode must name the consequence');
+  });
+
+  test('a token that arrives in the lobby is used on join', () async {
+    config = makeConfig(CallumTransportMode.auto);
+    wireChannel();
+    pushToken('127.0.0.1', 4711);
+    await pumpEventQueue();
+    expect(socketCalls, 0);
+
+    channel.setRoom('room-42');
+    channel.announce();
+    await pumpEventQueue();
+    expect(channel.hasUdp, isTrue);
+  });
+
+  test('a dead UDP path asks for a new token and binds again', () async {
+    config = makeConfig(CallumTransportMode.auto);
+    wireChannel();
+    channel.setRoom('room-42');
+    pushToken('127.0.0.1', 4711);
+    await pumpEventQueue();
+    expect(channel.hasUdp, isTrue);
+
+    socket.refuse('session expired');
+    expect(channel.hasUdp, isFalse);
+    expect(control.texts, contains('{"type":"udp_token_refresh"}'));
+
+    socket = AckUdpSocket();
+    pushToken('127.0.0.1', 4711);
+    await pumpEventQueue();
+    expect(socketCalls, 2);
+    expect(channel.hasUdp, isTrue);
+  });
+
+  test('a handshake that outlives its room does not become the plane', () async {
+    config = makeConfig(CallumTransportMode.auto);
+    wireChannel();
+    final Completer<String?> resolving = Completer<String?>();
+    channel.udpHostResolverOverride = (String host) => resolving.future;
+    channel.setRoom('room-42');
+    pushToken('127.0.0.1', 4711);
+    channel.deactivate();
+    resolving.complete('127.0.0.1');
+    await pumpEventQueue();
+    expect(channel.hasUdp, isFalse);
+    expect(socket.closed, isTrue);
   });
 
   test('auto mode still binds on a token push (today behaviour)', () async {

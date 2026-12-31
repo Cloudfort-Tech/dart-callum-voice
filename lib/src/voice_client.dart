@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'audio/mix_engine.dart';
+import 'audio/pcm.dart';
 import 'audio/spatial_field.dart';
 import 'callum_protocol.dart';
 import 'platform_audio.dart';
@@ -50,6 +51,9 @@ class VoiceClient {
   String? _prevRoom;
   bool _prevMicEnabled = false;
 
+  /// False once the app disconnected or the relay refused the key: no retry.
+  bool _mayReconnect = false;
+
   final Map<String, _PeerTrack> _peers = <String, _PeerTrack>{};
 
   /// Per-peer spatial source gain, applied on top of the field pan.
@@ -78,7 +82,9 @@ class VoiceClient {
   VoiceClientState get state => _state;
 
   /// Check if connected
-  bool get isConnected => _state.index >= VoiceClientState.connected.index;
+  bool get isConnected =>
+      // `reconnecting` comes after `inRoom` in the enum but has no connection.
+      _state == VoiceClientState.connected || _state == VoiceClientState.inRoom;
 
   /// Check if in room
   bool get isInRoom => _state == VoiceClientState.inRoom;
@@ -179,11 +185,27 @@ class VoiceClient {
 
   /// Connect to server
   void connect() {
-    if (_state.index >= VoiceClientState.connected.index) return;
+    if (isConnected || _state == VoiceClientState.connecting) return;
 
-    _setState(VoiceClientState.connecting);
+    // Called while a reconnect is waiting, this simply runs it now.
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    if (_state != VoiceClientState.reconnecting) {
+      _reconnectAttempts = 0;
+    } else if (_webSocket != null) {
+      return; // an attempt is already running
+    }
+    _mayReconnect = true;
+    _openSocket();
+  }
 
-    final scheme = (config.useTls ?? false) ? 'wss' : 'ws';
+  void _openSocket() {
+    // A retry stays `reconnecting` until it succeeds or the attempts run out.
+    if (_state != VoiceClientState.reconnecting) {
+      _setState(VoiceClientState.connecting);
+    }
+
+    final scheme = (config.useTls ?? defaultsToTls(config.server)) ? 'wss' : 'ws';
     final encodedPeerId = Uri.encodeComponent(config.peerId);
     final encodedApiKey = Uri.encodeComponent(config.apiKey);
 
@@ -191,60 +213,92 @@ class VoiceClient {
         '$scheme://${config.server}/ws?room=__lobby__&peer=$encodedPeerId&api_key=$encodedApiKey';
     if (_channel != null) url += _channel!.queryParams;
 
+    final WebSocketChannel socket;
     try {
-      _webSocket = WebSocketChannel.connect(Uri.parse(url));
-
-      _webSocket!.stream.listen(
-        (message) {
-          if (message is String) {
-            _handleTextMessage(message);
-          } else if (message is List<int>) {
-            _handleBinaryMessage(message is Uint8List
-                ? message
-                : Uint8List.fromList(message));
-          }
-        },
-        onDone: () {
-          _handleClose(_webSocket?.closeCode, _webSocket?.closeReason);
-          _handleDisconnect();
-        },
-        onError: (error) {
-          _handleClose(_webSocket?.closeCode, _webSocket?.closeReason);
-          _raiseError(error);
-          _handleDisconnect();
-        },
-      );
-
-      // NOTE: web_socket_channel doesn't expose a connection-complete event.
-      // We use a short delay as a pragmatic workaround. Auth failures are
-      // detected via close codes in _handleClose(). If the connection fails,
-      // onDone/onError will fire and handleDisconnect() will clean up.
-      Future.delayed(const Duration(milliseconds: 200), () {
-        _handleWebSocketConnected();
-      });
+      socket = WebSocketChannel.connect(Uri.parse(url));
     } catch (e) {
       _raiseError(e);
-      _setState(VoiceClientState.disconnected);
+      _handleDisconnect();
+      return;
     }
+    _webSocket = socket;
+
+    // Every handler ignores a socket that was already replaced or closed: its
+    // late events must not tear down the connection that took its place.
+    void lost(Object? error) {
+      if (!identical(_webSocket, socket)) return;
+      _handleClose(socket.closeCode, socket.closeReason);
+      if (error != null) {
+        if (_refusedKey.hasMatch('$error')) {
+          _mayReconnect = false;
+          _listener?.onAuthFailed('Authentication failed');
+        }
+        _raiseError(error);
+      }
+      _handleDisconnect();
+    }
+
+    socket.stream.listen(
+      (message) {
+        if (!identical(_webSocket, socket)) return;
+        if (message is String) {
+          _handleTextMessage(message);
+        } else if (message is List<int>) {
+          _handleBinaryMessage(message is Uint8List
+              ? message
+              : Uint8List.fromList(message));
+        }
+      },
+      onDone: () => lost(null),
+      onError: (Object error) => lost(error),
+    );
+
+    // The relay can speak before `ready` completes here; those messages are
+    // handled above and only store what a later join needs.
+    unawaited(socket.ready.then<void>((_) {
+      if (identical(_webSocket, socket)) _handleWebSocketConnected();
+    }, onError: (Object error) => lost(error)));
+  }
+
+  /// How dart:io words an upgrade the relay answered with 401/403.
+  static final RegExp _refusedKey = RegExp(r'HTTP status code: (401|403)\b');
+
+  /// TLS unless the relay is local or a bare IP address, which cannot have a
+  /// public certificate. The API key travels in the URL, so a named host must
+  /// not default to plain text.
+  static bool defaultsToTls(String server) {
+    final String authority = server.trim().toLowerCase().split('/').first;
+    if (authority.startsWith('[')) return false; // IPv6 literal
+    final String host = authority.split(':').first;
+    return !(host.isEmpty ||
+        host == 'localhost' ||
+        host.endsWith('.local') ||
+        RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host));
   }
 
   /// Disconnect from server
   void disconnect() {
-    config.autoReconnect = false;
+    _mayReconnect = false;
+    _prevRoom = null;
+    _prevMicEnabled = false;
     _cleanup();
     _setState(VoiceClientState.disconnected);
     _listener?.onDisconnected();
   }
 
   /// Join a room
-  void joinRoom(String roomId) {
-    if (_state.index < VoiceClientState.connected.index) {
+  void joinRoom(String roomId) => _join(roomId);
+
+  // Internal callers must not go through [joinRoom]: a subclass may make it wait.
+  void _join(String roomId) {
+    if (!isConnected) {
       _raiseError(Exception('Not connected'));
       return;
     }
 
     if (_currentRoom != null) {
-      leaveRoom();
+      // The join itself moves this peer on the relay, so no leave is sent.
+      _exitRoom(tellRelay: false);
     }
 
     final joinObj = <String, Object?>{
@@ -291,8 +345,12 @@ class VoiceClient {
   }
 
   /// Leave current room
-  void leaveRoom() {
+  void leaveRoom() => _exitRoom(tellRelay: true);
+
+  void _exitRoom({required bool tellRelay}) {
     if (_currentRoom == null) return;
+    // Otherwise the relay keeps the seat and goes on sending the room's audio.
+    if (tellRelay) _sendText('{"type":"leave"}');
 
     _stopMic();
     _stopTimers();
@@ -372,6 +430,12 @@ class VoiceClient {
       // Report honestly which processors the device did not attach; the
       // SDK's own gate and suppression are still running.
       _notifyDegraded('platform effects not provided: ${missing.join(", ")}');
+    }
+
+    if (_state != VoiceClientState.inRoom) {
+      // The room was left while the platform was starting the microphone.
+      unawaited(platform.stopCapture());
+      return;
     }
 
     _micEnabled = true;
@@ -518,7 +582,7 @@ class VoiceClient {
 
   /// Dispose and cleanup
   void dispose() {
-    config.autoReconnect = false;
+    _mayReconnect = false;
     _cleanup();
     unawaited(_channel?.dispose() ?? Future<void>.value());
     unawaited(_platform?.dispose() ?? Future<void>.value());
@@ -588,14 +652,35 @@ class VoiceClient {
       _prevRoom = null;
       _prevMicEnabled = false;
 
-      joinRoom(room!);
+      _join(room!);
       if (restoreMic) {
         enableMic();
       }
     }
   }
 
+  /// The relay refused a join (room full, room limit of the plan). The client is
+  /// already "in" that room locally, so undo it instead of leaving a silent room.
+  bool _handleJoinRefused(String text) {
+    if (!text.contains('"error"')) return false;
+    Object? json;
+    try {
+      json = jsonDecode(text);
+    } catch (_) {
+      return false;
+    }
+    if (json is! Map || json['type'] != 'error' || json['request'] != 'join') {
+      return false;
+    }
+    final String room = '${json['room'] ?? ''}';
+    if (room == _currentRoom) _exitRoom(tellRelay: true);
+    _raiseError(Exception("Could not join room '$room': ${json['error'] ?? 'refused'}"));
+    return true;
+  }
+
   void _handleTextMessage(String text) {
+    if (_handleJoinRefused(text)) return;
+
     // The v2 channel owns its control messages (udp_token, hello_ack,
     // pong, error); anything else is the app's business.
     if (_channel != null && _channel!.onControlText(text)) return;
@@ -703,32 +788,45 @@ class VoiceClient {
   void _handleClose(int? closeCode, String? closeReason) {
     if (closeCode == 1008 || closeCode == 4001) {
       _listener?.onAuthFailed(closeReason ?? 'Authentication failed');
-      config.autoReconnect = false;
+      _mayReconnect = false;
     }
   }
 
   void _handleDisconnect() {
-    final wasConnected = _state.index >= VoiceClientState.connected.index;
+    final bool wasLive = isConnected;
+    final bool wasRetrying = _state == VoiceClientState.reconnecting;
 
-    _prevRoom = _currentRoom;
-    _prevMicEnabled = _micEnabled;
+    // A failed attempt has no room of its own: keep the one to go back to.
+    if (_currentRoom != null) {
+      _prevRoom = _currentRoom;
+      _prevMicEnabled = _micEnabled;
+    }
 
     _cleanup();
 
-    if (!wasConnected) return;
+    if (wasLive) {
+      _setState(VoiceClientState.disconnected);
+      _listener?.onDisconnected();
+    }
 
-    _setState(VoiceClientState.disconnected);
-    _listener?.onDisconnected();
-
-    if (config.autoReconnect && _reconnectAttempts < config.maxReconnectAttempts) {
+    if ((wasLive || wasRetrying) &&
+        _mayReconnect &&
+        config.autoReconnect &&
+        _reconnectAttempts < config.maxReconnectAttempts) {
       _reconnectAttempts++;
       _setState(VoiceClientState.reconnecting);
       _listener?.onReconnecting(_reconnectAttempts);
 
       _reconnectTimer = Timer(Duration(milliseconds: config.reconnectDelayMs), () {
-        connect();
+        _reconnectTimer = null;
+        if (_mayReconnect) _openSocket();
       });
+      return;
     }
+
+    _prevRoom = null;
+    _prevMicEnabled = false;
+    _setState(VoiceClientState.disconnected);
   }
 
   void _stopTimers() {
@@ -756,12 +854,16 @@ class VoiceClient {
 
     _channel?.clearPeers();
     _channel?.deactivate();
+    _channel?.forgetSession();
     unawaited(_platform?.stopCapture() ?? Future<void>.value());
     _mix?.stop();
     _mix?.clearPeers();
 
-    _webSocket?.sink.close();
-    _webSocket = null;
+    final WebSocketChannel? socket = _webSocket;
+    _webSocket = null; // first, so its close event is recognised as stale
+    if (socket != null) {
+      unawaited(socket.sink.close().then<void>((_) {}, onError: (Object _) {}));
+    }
 
     _currentRoom = null;
   }

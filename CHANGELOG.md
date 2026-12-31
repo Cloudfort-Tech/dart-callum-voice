@@ -1,3 +1,13 @@
+## Unreleased
+
+- The package compiles again (it did not since the 0.1.0 mixer and Opus changes).
+- Reconnect keeps trying up to `maxReconnectAttempts`, then restores the room and microphone;
+  `connected` is reported only once the relay has accepted the connection.
+- UDP comes up on join with a token received earlier, repeats a lost handshake, and is rebuilt
+  when the path dies.
+- `leaveRoom()` tells the relay, and a refused join is undone and raised as an error.
+- `useTls: null` now means WSS except for localhost, `*.local` and bare IP addresses.
+
 ## 0.1.0
 
 - **Transport switch**: `CallumTransportMode` (`auto` / `webSocket` / `udp`) decides which

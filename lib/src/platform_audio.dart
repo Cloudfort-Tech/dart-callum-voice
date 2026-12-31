@@ -64,11 +64,11 @@ class PlatformAudio {
 
   PlatformAudioStatus? get status => _status;
 
-  bool echoCancellationApplied => _status?.echoCancellationApplied ?? false;
+  bool get echoCancellationApplied => _status?.echoCancellationApplied ?? false;
 
-  bool noiseSuppressionApplied => _status?.noiseSuppressionApplied ?? false;
+  bool get noiseSuppressionApplied => _status?.noiseSuppressionApplied ?? false;
 
-  bool autoGainControlApplied => _status?.autoGainControlApplied ?? false;
+  bool get autoGainControlApplied => _status?.autoGainControlApplied ?? false;
 
   /// Start native capture; returns the device-reported status (null when the
   /// platform has no implementation at all).

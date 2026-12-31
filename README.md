@@ -197,7 +197,7 @@ transport selection code.
 
 ```yaml
 dependencies:
-  cloudfort_callum: ^0.0.1          # or a local path / git ref while unpublished:
+  cloudfort_callum: ^0.1.0          # or a local path / git ref while unpublished:
   # cloudfort_callum:
   #   path: ../callum_voice
   #   git: https://github.com/Cloudfort-Tech/dart-callum-voice
@@ -634,7 +634,7 @@ VoiceConfig({
 | `server` | `String` | `''` | Server address (e.g. `"callem.cloudfort.ir"`). Do NOT include scheme or port. |
 | `apiKey` | `String` | `''` | API key from account registration (format: `vc_live_...`) |
 | `peerId` | `String` | `''` | Unique identifier for this peer/user |
-| `useTls` | `bool?` | `null` | Use WSS instead of WS. Auto-detected when null. |
+| `useTls` | `bool?` | `null` | `null` = WSS, except for `localhost`, `*.local` and bare IP addresses. Set `false` for a plain relay behind a domain name. |
 | `sampleRate` | `int` | `48000` | Audio sample rate in Hz |
 | `autoReconnect` | `bool` | `true` | Automatically reconnect on disconnect |
 | `maxReconnectAttempts` | `int` | `5` | Maximum reconnection attempts |

@@ -28,6 +28,9 @@ class MixEngine {
 
   final int sampleRate;
 
+  /// Time between mixer ticks.
+  final Duration mixInterval;
+
   /// Frames produced per tick (480 at 48 kHz for a 10 ms tick).
   final int mixFrames;
 
@@ -35,7 +38,7 @@ class MixEngine {
 
   /// Fraction of the remaining gain error closed per mixer tick — a peer
   /// crossing the field must not step-click.
-  static const double _gainSlew = 0.25;
+  static const double gainSlew = 0.25;
 
   /// ~320 ms of buffered audio before the first real frame, absorbing jitter
   /// the way the Java playback warm-up gate does.
@@ -136,8 +139,7 @@ class _PeerRing {
   void enqueue(Int16List samples) {
     if (_length + samples.length > _capacity) {
       final int drop = _length + samples.length - _capacity;
-      _length -= drop;
-      _writePos = (_writePos - drop + _capacity) % _capacity;
+      _length -= drop; // the oldest samples; the write position does not move
     }
     for (int i = 0; i < samples.length; i++) {
       _buffer[(_writePos + i) % _capacity] = samples[i];
@@ -153,8 +155,8 @@ class _PeerRing {
     final int frames = math.min(_length, maxFrames);
     if (frames == 0) return 0;
 
-    leftGain += (targetLeft - leftGain) * _gainSlew;
-    rightGain += (targetRight - rightGain) * _gainSlew;
+    leftGain += (targetLeft - leftGain) * MixEngine.gainSlew;
+    rightGain += (targetRight - rightGain) * MixEngine.gainSlew;
 
     final int capacity = interleaved.length ~/ 2;
     final int limit = frames < capacity ? frames : capacity;
