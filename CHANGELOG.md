@@ -1,4 +1,4 @@
-## Unreleased
+## 0.1.1
 
 - The package compiles again (it did not since the 0.1.0 mixer and Opus changes).
 - Reconnect keeps trying up to `maxReconnectAttempts`, then restores the room and microphone;

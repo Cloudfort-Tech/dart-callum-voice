@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'cloudfort_callum'
-  s.version          = '0.1.0'
+  s.version          = '0.1.1'
   s.summary          = 'Callum real-time voice chat SDK for Flutter.'
 
   s.description      = <<-DESC

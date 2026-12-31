@@ -197,7 +197,7 @@ transport selection code.
 
 ```yaml
 dependencies:
-  cloudfort_callum: ^0.1.0          # or a local path / git ref while unpublished:
+  cloudfort_callum: ^0.1.1          # or a local path / git ref while unpublished:
   # cloudfort_callum:
   #   path: ../callum_voice
   #   git: https://github.com/Cloudfort-Tech/dart-callum-voice
